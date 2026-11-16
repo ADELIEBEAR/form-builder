@@ -24,5 +24,7 @@ Coverage includes:
 - Eight question types, required/optional values, both layouts, branches, quizzes, retries, and duplicate submit events.
 - Korean IME, keyboard settings, input cursor keys, international phone formats, and other-choice inputs.
 - Dashboard navigation, response filters/table mode, phone search, and duplicate grouping.
+- Reversible unused-form storage, failed/concurrent moves, tab-scoped search, and active-only duplicates/statistics/CSV/AI calculations.
+- Archived responses remain readable; publication, public links, saved questions, and answers are unchanged. Cross-window refresh and delayed request invalidation are covered with fixtures.
 - Five current themes, 29 legacy themes, six color pairs, three viewport widths, and ten animation modes.
 - No production Google OAuth, Google Sheets, or real database writes are exercised.

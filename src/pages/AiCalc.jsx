@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
 import { getForms, getResponsesForForms } from '../lib/supabase'
@@ -465,10 +465,32 @@ export default function AiCalc() {
   const [to, setTo] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const dataVersion = useRef(0)
+  const formsRequest = useRef(0)
+  const activeMembership = useRef(null)
 
   useEffect(() => {
     if (!user) return
-    getForms(user.id).then(setForms).catch(() => setError('폼 목록을 불러오지 못했습니다.'))
+    let disposed = false
+    const refresh = async () => {
+      const request = ++formsRequest.current
+      try {
+        const activeForms = await getForms(user.id)
+        if (disposed || request !== formsRequest.current) return
+        const membership = activeForms.map(form => form.id).sort().join(',')
+        if (activeMembership.current !== null && activeMembership.current !== membership) {
+          dataVersion.current++
+          setResponses([])
+          setAnalysis(null)
+          setLoading(false)
+        }
+        activeMembership.current = membership
+        setForms(activeForms)
+      } catch { if (!disposed && request === formsRequest.current) setError('폼 목록을 불러오지 못했습니다.') }
+    }
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => { disposed = true; formsRequest.current++; dataVersion.current++; window.removeEventListener('focus', refresh) }
   }, [user])
 
   const periodLabel = useMemo(() => {
@@ -479,6 +501,7 @@ export default function AiCalc() {
   }, [from, to])
 
   async function runCalculation() {
+    const version = ++dataVersion.current
     setLoading(true)
     setError('')
     
@@ -486,16 +509,21 @@ export default function AiCalc() {
       const options = {}
       if (from) options.from = dateStartIso(from)
       if (to) options.to = dateEndIso(to)
-      const result = await getResponsesForForms(forms.map(f => f.id), 'id, form_id, answers, submitted_at', options)
-      const nextAnalysis = buildDuplicateAnalysis(result || [], forms)
+      const activeForms = await getForms(user.id)
+      const result = await getResponsesForForms(activeForms.map(f => f.id), 'id, form_id, answers, submitted_at', options)
+      if (version !== dataVersion.current) return null
+      const nextAnalysis = buildDuplicateAnalysis(result || [], activeForms)
+      formsRequest.current++
+      activeMembership.current = activeForms.map(form => form.id).sort().join(',')
+      setForms(activeForms)
       setResponses(result || [])
       setAnalysis(nextAnalysis)
       return { responses: result || [], analysis: nextAnalysis }
     } catch (e) {
-      setError(e?.message || '계산 중 오류가 발생했습니다.')
+      if (version === dataVersion.current) setError(e?.message || '계산 중 오류가 발생했습니다.')
       return null
     } finally {
-      setLoading(false)
+      if (version === dataVersion.current) setLoading(false)
     }
   }
 

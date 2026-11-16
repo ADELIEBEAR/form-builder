@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
-import { getForms, deleteForm, duplicateForm, publishForm, unpublishForm, signOut, getResponsesForForms, optimizeExistingFormImages } from '../lib/supabase'
+import { getForms, setFormArchived, duplicateForm, publishForm, unpublishForm, signOut, getResponsesForForms, optimizeExistingFormImages } from '../lib/supabase'
+import { Archive, ArchiveRestore } from 'lucide-react'
 import { formatBytes } from '../lib/imageAssets'
 import { supabase } from '../lib/supabase'
 import { createAndConnectSheet } from '../lib/googleSheets'
@@ -235,7 +236,15 @@ export default function Dashboard() {
   const { user } = useAuth()
   const { theme, toggle } = useTheme()
   const navigate = useNavigate()
-  const [forms, setForms] = useState([])
+  const [allForms, setForms] = useState([])
+  const forms = useMemo(() => allForms.filter(form => !form.archived_at), [allForms])
+  const archivedForms = useMemo(() => allForms.filter(form => form.archived_at), [allForms])
+  const [formTab, setFormTab] = useState('active')
+  const visibleForms = formTab === 'archived' ? archivedForms : forms
+  const [archiving, setArchiving] = useState({})
+  const archiveRequests = useRef(new Set())
+  const formsRequest = useRef(0)
+  const dataVersion = useRef(0)
   const [loading, setLoading] = useState(true)
   const [toast, setToast] = useState(null)
   const [publishing, setPublishing] = useState({})
@@ -274,6 +283,7 @@ export default function Dashboard() {
   const [allRespSearch, setAllRespSearch] = useState('')
   const [allRespLoading, setAllRespLoading] = useState(false)
   const allRespRequest = useRef(false)
+  const [allRespScope, setAllRespScope] = useState('active')
   const [panelLoading, setPanelLoading] = useState(false)
   const [panelTab, setPanelTab] = useState('recent') // 'recent' | 'dupes' | 'deduped'
 
@@ -292,7 +302,21 @@ export default function Dashboard() {
     if (!user) { setLoading(false); return }
 
     loadForms(); saveGoogleToken()
+    const onFocus = () => loadForms()
+    window.addEventListener('focus', onFocus)
+    return () => { formsRequest.current++; window.removeEventListener('focus', onFocus) }
   }, [user])
+
+  // Discard cached analytics when a form enters or leaves the active set.
+  useEffect(() => {
+    dataVersion.current++
+    allRespRequest.current = false
+    setAllRespData(null)
+    setAllRespLoading(false)
+    resetStatsData()
+    setStatsLoading(false)
+    setStatsAiLoading(false)
+  }, [forms.map(form => form.id).sort().join(',')])
 
   // Applications this browser has not opened yet, per form. Checked every 5 seconds; only counts are read here.
   // NEW means "arrived after I last looked": a first visit marks everything already there as seen.
@@ -311,7 +335,7 @@ export default function Dashboard() {
     newTotal.current = formId ? Math.max(0, newTotal.current - (newCounts[formId] || 0)) : 0
   }
   useEffect(() => {
-    if (!forms.length) return
+    if (!forms.length) { setNewCounts({}); newTotal.current = 0; return }
     let active = true
     async function check() {
       const seen = readSeen()
@@ -358,13 +382,17 @@ export default function Dashboard() {
   }
 
   async function loadForms() {
+    const request = ++formsRequest.current
+    let timer
     try {
-      const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 10000))
-      const data = await Promise.race([getForms(user.id), timeout])
+      const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), 10000) })
+      const data = await Promise.race([getForms(user.id, { includeArchived: true }), timeout])
+      if (request !== formsRequest.current) return
       setForms(data || [])
     } catch (e) {
+      if (request !== formsRequest.current) return
       showToast(e.message === 'timeout' ? '연결이 느립니다. 새로고침해주세요.' : '폼을 불러오는 데 실패했습니다.', 'fail')
-    } finally { setLoading(false) }
+    } finally { clearTimeout(timer); if (request === formsRequest.current) setLoading(false) }
   }
 
   async function handleImageCleanup() {
@@ -434,25 +462,29 @@ export default function Dashboard() {
 
   // ── 전체 응답 불러오기
   async function fetchAllResp(searchValue = '', { openPanel = true } = {}) {
+    const scope = openPanel ? 'active' : formTab
     if (openPanel) {
+      setSearch('')
       markSeen(null)
       setPanelMode('all')
       setPanelForm(null)
     }
     if (searchValue) setAllRespSearch(searchValue)
-    if (allRespRequest.current) return
-    allRespRequest.current = true
+    if (allRespRequest.current?.scope === scope) return
+    const request = { scope, version: dataVersion.current }
+    allRespRequest.current = request
+    setAllRespScope(scope)
     setAllRespLoading(true)
     setAllRespData(null)
     try {
-      // 폼 목록 (그룹 태그 포함)
-      const formMap = Object.fromEntries(forms.map(f => [f.id, f]))
-
-      const data = await getResponsesForForms(forms.map(f => f.id), 'id, form_id, answers, submitted_at, ip_address')
-
+      const scopeForms = scope === 'archived' ? archivedForms : forms
+      const data = await getResponsesForForms(scopeForms.map(f => f.id), 'id, form_id, answers, submitted_at, ip_address')
+      if (allRespRequest.current !== request || request.version !== dataVersion.current) return
       setAllRespData(data || [])
-    } catch { showToast('전체 응답을 불러오지 못했습니다.', 'fail') }
-    finally { allRespRequest.current = false; setAllRespLoading(false) }
+    } catch { if (allRespRequest.current === request) showToast('전체 응답을 불러오지 못했습니다.', 'fail') }
+    finally {
+      if (allRespRequest.current === request) { allRespRequest.current = false; setAllRespLoading(false) }
+    }
   }
 
 
@@ -505,12 +537,14 @@ export default function Dashboard() {
   }
 
   async function fetchStatsReport() {
+    const version = dataVersion.current
     setPanelMode('stats')
     setPanelForm(null)
     setStatsLoading(true)
     setStatsAiText('')
     try {
       const responses = await getResponsesForForms(forms.map(f => f.id), 'id, form_id, answers, submitted_at', getStatsOptions())
+      if (version !== dataVersion.current) return null
       const dupeAnalysis = buildDuplicateAnalysis(responses || [], forms)
       const rows = buildStatsRows(responses || []).map(row => ({
         ...row,
@@ -521,10 +555,10 @@ export default function Dashboard() {
       setStatsDupes(dupeAnalysis)
       return { responses: responses || [], rows, dupes: dupeAnalysis }
     } catch (e) {
-      showToast('전체 폼 통계를 불러오지 못했습니다.', 'fail')
+      if (version === dataVersion.current) showToast('전체 폼 통계를 불러오지 못했습니다.', 'fail')
       return null
     } finally {
-      setStatsLoading(false)
+      if (version === dataVersion.current) setStatsLoading(false)
     }
   }
 
@@ -578,6 +612,7 @@ export default function Dashboard() {
   }
 
   async function runGeminiSummary() {
+    const version = dataVersion.current
     const report = await ensureStatsReport()
     if (!report) return
     setStatsAiLoading(true)
@@ -596,12 +631,13 @@ export default function Dashboard() {
         }),
       })
       const data = await res.json().catch(() => ({}))
+      if (version !== dataVersion.current) return
       if (!res.ok) throw new Error(data.error || 'Gemini 요약 실패')
       setStatsAiText(data.text || '요약 결과가 없습니다.')
     } catch (e) {
-      setStatsAiText(`Gemini 요약 실패: ${e.message}`)
+      if (version === dataVersion.current) setStatsAiText(`Gemini 요약 실패: ${e.message}`)
     } finally {
-      setStatsAiLoading(false)
+      if (version === dataVersion.current) setStatsAiLoading(false)
     }
   }
 
@@ -638,7 +674,7 @@ export default function Dashboard() {
       setShowPwModal(true)
       return
     }
-    if (allRespData) return
+    if (allRespData && allRespScope === formTab) return
     fetchAllResp(value, { openPanel: false })
   }
 
@@ -672,15 +708,42 @@ export default function Dashboard() {
     setEditingGroup(null)
   }
 
-  async function handleDelete(formId, e) {
+  function changeFormTab(next) {
+    if (next === formTab) return
+    setFormTab(next)
+    setGroupFilter('전체')
+    sessionStorage.setItem('groupFilter', '전체')
+    setSearch('')
+    setAllRespSearch('')
+    allRespRequest.current = false
+    setAllRespData(null)
+    setAllRespLoading(false)
+    setPanelMode(null)
+    setPanelForm(null)
+  }
+
+  async function handleArchive(form, e) {
     e.stopPropagation()
-    if (!confirm('이 폼을 삭제할까요?')) return
+    if (archiveRequests.current.has(form.id)) return
+    archiveRequests.current.add(form.id)
+    setArchiving(prev => ({ ...prev, [form.id]: true }))
     try {
-      await deleteForm(formId)
-      setForms(prev => prev.filter(f => f.id !== formId))
-      if (panelForm?.id === formId) setPanelForm(null)
-      showToast('폼이 삭제되었습니다.', 'ok')
-    } catch { showToast('삭제 중 오류가 발생했습니다.', 'fail') }
+      const updated = await setFormArchived(user.id, form.id, !form.archived_at)
+      formsRequest.current++
+      dataVersion.current++
+      setForms(prev => prev.map(f => f.id === form.id ? { ...f, ...updated } : f))
+      setPanelMode(null)
+      setPanelForm(null)
+      setSearch('')
+      setAllRespSearch('')
+      setGroupFilter('전체')
+      sessionStorage.setItem('groupFilter', '전체')
+      showToast(form.archived_at ? '사용 중인 폼으로 복원했습니다.' : '안 쓰는 폼으로 옮겼습니다.', 'ok')
+    } catch { showToast('폼을 옮기지 못했습니다. 다시 시도해주세요.', 'fail') }
+    finally {
+      archiveRequests.current.delete(form.id)
+      setArchiving(prev => ({ ...prev, [form.id]: false }))
+    }
   }
 
   async function handleDuplicate(form, e) {
@@ -831,20 +894,20 @@ export default function Dashboard() {
 
   // ── 그룹 목록
   const allGroups = useMemo(
-    () => ['전체', ...Array.from(new Set(forms.map(f => f.group_tag).filter(Boolean)))],
-    [forms]
+    () => ['전체', ...Array.from(new Set(visibleForms.map(f => f.group_tag).filter(Boolean)))],
+    [visibleForms]
   )
-  const formById = useMemo(() => new Map(forms.map(form => [form.id, form])), [forms])
+  const formById = useMemo(() => new Map(allForms.map(form => [form.id, form])), [allForms])
   const filtered = useMemo(() => {
     const query = search.toLowerCase()
-    return forms.filter(f => {
+    return visibleForms.filter(f => {
       const matchSearch = f.title?.toLowerCase().includes(query) ||
         f.memo?.toLowerCase().includes(query) ||
         f.group_tag?.toLowerCase().includes(query)
       const matchGroup = groupFilter === '전체' || f.group_tag === groupFilter
       return matchSearch && matchGroup
     })
-  }, [forms, search, groupFilter])
+  }, [visibleForms, search, groupFilter])
 
   // ── 응답 전체 값 정리
   function getFirstAnswers(r, form) {
@@ -860,6 +923,10 @@ export default function Dashboard() {
     const query = normalizePhone(allRespSearch)
     if (!canSearchPhoneQuery(query) || !allRespData) return []
     return allRespData
+      .filter(r => {
+        const form = formById.get(r.form_id)
+        return form && Boolean(form.archived_at) === (allRespScope === 'archived')
+      })
       .map(r => {
         const phones = extractPhonesFromAnswers(r.answers)
         const matchPhone = phones.some(phone => matchesPhoneQuery(phone, query))
@@ -869,7 +936,7 @@ export default function Dashboard() {
       })
       .filter(Boolean)
       .sort((a, b) => new Date(b.response.submitted_at) - new Date(a.response.submitted_at))
-  }, [allRespData, allRespSearch, formById])
+  }, [allRespData, allRespSearch, allRespScope, formById])
 
   const displayedPhoneSearchResults = allResponseSearchResults.slice(0, MAX_PHONE_SEARCH_RESULTS)
   const isAllRespSearchTooShort = allRespSearch && !canSearchPhoneQuery(normalizePhone(allRespSearch))
@@ -919,7 +986,7 @@ export default function Dashboard() {
           <div className={s.topRow}>
             <div className={s.topLeft}>
               <h1 className={s.pageTitle}>내 폼</h1>
-              <span className={s.formCount}>{forms.length}개</span>
+              <span className={s.formCount}>{visibleForms.length}개</span>
             </div>
             <div className={s.topRight}>
               <button className="btn btn-ghost" onClick={handleImageCleanup} disabled={imageCleanup?.running}>이미지 정리</button>
@@ -934,13 +1001,24 @@ export default function Dashboard() {
             </div>
           </div>
 
+          <div className={s.formTabs} role="tablist" aria-label="폼 보관함">
+            <button type="button" role="tab" aria-selected={formTab === 'active'}
+              className={s.formTab} onClick={() => changeFormTab('active')}>
+              사용 중 <span>{forms.length}</span>
+            </button>
+            <button type="button" role="tab" aria-selected={formTab === 'archived'}
+              className={s.formTab} onClick={() => changeFormTab('archived')}>
+              <Archive size={16} aria-hidden="true" /> 안 쓰는 폼 <span>{archivedForms.length}</span>
+            </button>
+          </div>
+
           {/* 그룹 필터 탭 */}
           {allGroups.length > 1 && !isDashboardPhoneSearch && (
             <div className={s.groupTabs}>
               {allGroups.map(g => (
                 <button key={g} className={`${s.groupTab} ${groupFilter === g ? s.groupTabOn : ''}`} onClick={() => { setGroupFilter(g); sessionStorage.setItem('groupFilter', g) }}>
                   {g}
-                  {g !== '전체' && <span className={s.groupTabCount}>{forms.filter(f => f.group_tag === g).length}</span>}
+                  {g !== '전체' && <span className={s.groupTabCount}>{visibleForms.filter(f => f.group_tag === g).length}</span>}
                 </button>
               ))}
             </div>
@@ -1003,22 +1081,21 @@ export default function Dashboard() {
             </section>
           ) : loading ? (
             <div className={s.loadWrap}><div className={s.spinner}></div></div>
-          ) : forms.length === 0 ? (
+          ) : visibleForms.length === 0 ? (
             <div className={s.emptyWrap}>
-              <div className={s.emptyIco}>✦</div>
-              <h2>아직 만든 폼이 없어요</h2>
-              <p>새 폼을 만들어 응답을 받아보세요!</p>
-              <button className="btn btn-primary btn-lg" style={{ marginTop: 20 }} onClick={() => navigate('/builder')}>첫 번째 폼 만들기</button>
+              <div className={s.emptyIco}>{formTab === 'archived' ? <Archive size={28} aria-hidden="true" /> : '✦'}</div>
+              <h2>{formTab === 'archived' ? '안 쓰는 폼이 없습니다' : '사용 중인 폼이 없습니다'}</h2>
+              {formTab === 'active' && <button className="btn btn-primary btn-lg" style={{ marginTop: 20 }} onClick={() => navigate('/builder')}>새 폼 만들기</button>}
             </div>
           ) : (
             <div className={s.grid}>
-              <div className={s.newCard} onClick={() => navigate('/builder')}>
+              {formTab === 'active' && <div className={s.newCard} onClick={() => navigate('/builder')}>
                 <div className={s.newIco}>+</div>
                 <span>새 폼 만들기</span>
-              </div>
+              </div>}
 
               {filtered.map(form => (
-                <div key={form.id} className={`${s.formCard} ${panelForm?.id === form.id ? s.formCardActive : ''}`}>
+                <div key={form.id} data-form-id={form.id} className={`${s.formCard} ${panelForm?.id === form.id ? s.formCardActive : ''}`}>
                   {/* 컬러 헤더 */}
                   <div className={s.cardTop} style={{ background: `linear-gradient(135deg,${form.theme_c1},${form.theme_c2})` }}>
                     <div className={s.cardTopRow}>
@@ -1040,7 +1117,7 @@ export default function Dashboard() {
                         onClick={e => e.stopPropagation()} />
                     ) : (
                       <div className={s.cardTitle} onClick={e => startTitle(form, e)} title="클릭해서 제목 수정">
-                        {newCounts[form.id] > 0 && <span className={s.newBadge}>NEW! 신청 {newCounts[form.id]}</span>}
+                        {!form.archived_at && newCounts[form.id] > 0 && <span className={s.newBadge}>NEW! 신청 {newCounts[form.id]}</span>}
                         {form.title || '제목 없음'}
                         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={s.editIco}><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                       </div>
@@ -1114,7 +1191,12 @@ export default function Dashboard() {
                         {duplicating[form.id] ? '복제중...' : '복제'}
                       </button>
                       <span className={s.sheetConnected}>시트 백업 연결됨</span>
-                      <button className={`${s.actionBtn} ${s.actionBtnDanger}`} onClick={e => handleDelete(form.id, e)}>삭제</button>
+                      <button type="button" className={`${s.actionBtn} ${s.archiveAction}`}
+                        title={form.archived_at ? '사용 중으로 복원' : '안 쓰는 폼으로 이동'}
+                        aria-label={form.archived_at ? '사용 중으로 복원' : '안 쓰는 폼으로 이동'}
+                        disabled={archiving[form.id]} onClick={e => handleArchive(form, e)}>
+                        {form.archived_at ? <ArchiveRestore size={17} aria-hidden="true" /> : <Archive size={17} aria-hidden="true" />}
+                      </button>
                     </div>
                   </div>
                 </div>

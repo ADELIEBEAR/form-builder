@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import { getForm, getResponses, getResponsesForForms } from '../lib/supabase'
+import { getForm, getForms, getResponses, getResponsesForForms } from '../lib/supabase'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../hooks/useAuth'
 import s from './Responses.module.css'
@@ -169,35 +169,48 @@ export default function Responses() {
 
   useEffect(() => {
     if (!user || !form) return
-    loadCrossDupes()
-  }, [form])
-
-  async function loadCrossDupes() {
-    try {
-      // 내 폼 목록
-      const { data: formList } = await supabase
-        .from('forms').select('id, title').eq('user_id', user.id)
-      if (!formList?.length) return
-
-      // 현재 폼 제외한 다른 폼들 응답
-      const otherFormIds = formList.filter(f => f.id !== formId).map(f => f.id)
-      if (!otherFormIds.length) return
-
-      const formTitleMap = Object.fromEntries(formList.map(f => [f.id, f.title]))
-
-      const otherResp = await getResponsesForForms(otherFormIds, 'id, form_id, answers, submitted_at')
-
-      // 다른 폼에서 전화번호 수집
-      const map = {}
-      ;(otherResp||[]).forEach(r => {
-        getPhonesFromAnswers(r.answers).forEach(n => {
-          if (!map[n]) map[n] = []
-          map[n].push({ formId: r.form_id, formTitle: formTitleMap[r.form_id]||'다른 폼', responseId: r.id, date: r.submitted_at })
+    let disposed = false
+    let inFlight = false
+    let membership = null
+    setCrossDupeMap({})
+    async function loadCrossDupes(force = false) {
+      if (inFlight || document.hidden) return
+      inFlight = true
+      try {
+        const formList = await getForms(user.id, { columns: 'id, title' })
+        if (disposed) return
+        const nextMembership = formList.map(f => f.id).sort().join(',')
+        if (!force && membership === nextMembership) return
+        const otherFormIds = formList.some(f => f.id === formId)
+          ? formList.filter(f => f.id !== formId).map(f => f.id) : []
+        const formTitleMap = Object.fromEntries(formList.map(f => [f.id, f.title]))
+        const otherResp = await getResponsesForForms(otherFormIds, 'id, form_id, answers, submitted_at')
+        if (disposed) return
+        const map = {}
+        otherResp.forEach(r => {
+          getPhonesFromAnswers(r.answers).forEach(n => {
+            if (!map[n]) map[n] = []
+            map[n].push({ formId: r.form_id, formTitle: formTitleMap[r.form_id] || '다른 폼', responseId: r.id, date: r.submitted_at })
+          })
         })
-      })
-      setCrossDupeMap(map)
-    } catch {}
-  }
+        membership = nextMembership
+        setCrossDupeMap(map)
+      } catch { if (!disposed) { membership = null; setCrossDupeMap({}) } }
+      finally { inFlight = false }
+    }
+    const onFocus = () => loadCrossDupes(true)
+    const onVisible = () => { if (!document.hidden) onFocus() }
+    loadCrossDupes()
+    const timer = setInterval(loadCrossDupes, 30000)
+    window.addEventListener('focus', onFocus)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      disposed = true
+      clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [form, formId, user])
 
   // 같은 폼 안에서는 번호별 첫 신청은 정상, 2번째부터 중복 후보
   const sameFormPhoneMap = useMemo(() => {

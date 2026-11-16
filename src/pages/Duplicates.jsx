@@ -1,7 +1,7 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
-import { supabase, getResponsesForForms } from '../lib/supabase'
+import { getForms, getResponsesForForms } from '../lib/supabase'
 import s from './Duplicates.module.css'
 import { normalizePhone } from '../lib/phoneValidation'
 
@@ -22,18 +22,28 @@ export default function Duplicates() {
   const [search, setSearch] = useState('')
   const [expandedPhone, setExpandedPhone] = useState(null)
   const [sortBy, setSortBy] = useState('count')
+  const [error, setError] = useState('')
+  const loadVersion = useRef(0)
 
-  useEffect(() => { if (user) load() }, [user])
+  useEffect(() => {
+    if (!user) return
+    const refresh = () => load()
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => { loadVersion.current++; window.removeEventListener('focus', refresh) }
+  }, [user])
 
   async function load() {
+    const version = ++loadVersion.current
     setLoading(true)
+    setError('')
     try {
-      const { data: formList } = await supabase
-        .from('forms').select('id, title, theme_c1, theme_c2').eq('user_id', user.id)
+      const formList = await getForms(user.id, { columns: 'id, title, theme_c1, theme_c2' })
 
       const formMap = Object.fromEntries((formList||[]).map(f=>[f.id,f]))
 
       const allResp = await getResponsesForForms((formList||[]).map(f=>f.id), 'id, form_id, answers, submitted_at')
+      if (version !== loadVersion.current) return
 
       // 전화번호별 그룹핑
       const phoneMap = {}
@@ -67,8 +77,8 @@ export default function Duplicates() {
         dupePhones: dupes.length,
         dupeResponses: dupeResponseCount,
       })
-    } catch(e) { console.error(e) }
-    finally { setLoading(false) }
+    } catch(e) { if (version === loadVersion.current) setError('중복 검사 데이터를 불러오지 못했습니다.') }
+    finally { if (version === loadVersion.current) setLoading(false) }
   }
 
   function sorted(data, by) {
@@ -120,7 +130,7 @@ export default function Duplicates() {
       </header>
 
       {/* 통계 카드 */}
-      {!loading && (
+      {!loading && !error && (
         <div className={s.statsRow}>
           <div className={s.statCard}>
             <div className={s.statNum} style={{color:'var(--danger)'}}>{stats.dupePhones}</div>
@@ -157,6 +167,8 @@ export default function Duplicates() {
       <div className={s.content}>
         {loading ? (
           <div className={s.loadWrap}><div className={s.spinner}></div><span>전체 응답 분석 중...</span></div>
+        ) : error ? (
+          <div className={s.emptyWrap} role="alert">{error}</div>
         ) : dupeGroups.length===0 ? (
           <div className={s.emptyWrap}>
             <div className={s.emptyIco}>✅</div>

@@ -24,10 +24,28 @@ let failSave = false
 let failSubmit = false
 let submissions = []
 let responseRows = []
+let extraForms = []
+let requests = []
+let delayResponses = 0
 const formId = '11111111-1111-4111-8111-111111111111'
 const userId = '22222222-2222-4222-8222-222222222222'
 const q = (id, type = 'short', extra = {}) => ({ id, type, label: `Question ${id}`, required: true, options: ['A', 'B', 'C'], ...extra })
 const initialForm = (questions) => ({ id: formId, user_id: userId, title: 'Application QA', theme_c1: '#2463eb', theme_c2: '#60a5fa', questions, settings: { scriptUrl: '', useConfetti: false }, slug: 'existing-link', is_published: true })
+
+function filterRows(rows, params) {
+  return rows.filter(row => [...params].every(([key, filter]) => {
+    if (['select', 'order', 'limit', 'offset', 'or'].includes(key)) return true
+    const dot = filter.indexOf('.'), op = filter.slice(0, dot), value = filter.slice(dot + 1)
+    if (op === 'eq') return String(row[key]) === value
+    if (op === 'in') return value.slice(1, -1).split(',').map(v => v.replaceAll('"', '')).includes(String(row[key]))
+    if (op === 'is' && value === 'null') return row[key] == null
+    if (op === 'gt') return row[key] > value
+    if (op === 'gte') return row[key] >= value
+    if (op === 'lt') return row[key] < value
+    if (op === 'lte') return row[key] <= value
+    return true
+  }))
+}
 
 const server = await createServer({
   root, envDir: false,
@@ -56,25 +74,34 @@ async function run(name, task, viewport = { width: 1440, height: 1000 }) {
   const context = await browser.newContext({ viewport })
   const page = await context.newPage()
   page.setDefaultTimeout(5000)
+  page.setDefaultNavigationTimeout(20000)
   const errors = []
   page.on('pageerror', err => errors.push(err.message))
   form = initialForm([q(1)])
   writes = []; delayRead = 0; delaySave = 0; failSave = false; failSubmit = false; submissions = []; responseRows = []
+  extraForms = []; requests = []; delayResponses = 0
   await context.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url())
     if (url.hostname === 'qa.invalid') {
-      if (url.pathname === '/rest/v1/responses') return route.fulfill({ json: responseRows })
+      requests.push({ method: req.method(), path: url.pathname, params: Object.fromEntries(url.searchParams) })
+      if (url.pathname === '/rest/v1/responses') {
+        const rows = structuredClone(filterRows(responseRows, url.searchParams))
+        if (delayResponses) await new Promise(resolve => setTimeout(resolve, delayResponses))
+        return route.fulfill({ json: rows })
+      }
       if (url.pathname === '/rest/v1/forms') {
         if (req.method() === 'GET') {
-          const data = structuredClone(form)
+          const data = structuredClone(filterRows([form, ...extraForms], url.searchParams))
           if (delayRead) await new Promise(resolve => setTimeout(resolve, delayRead))
-          return route.fulfill({ json: req.headers().accept?.includes('vnd.pgrst.object') ? data : [data] })
+          return route.fulfill({ json: req.headers().accept?.includes('vnd.pgrst.object') ? data[0] : data })
         }
         const payload = req.postDataJSON(); writes.push(payload)
         if (delaySave) await new Promise(resolve => setTimeout(resolve, delaySave))
         if (failSave) return route.fulfill({ status: 500, json: { message: 'QA save failure' } })
-        form = { ...form, ...payload }
-        return route.fulfill({ json: { id: formId, slug: form.slug, is_published: form.is_published } })
+        const target = filterRows([form, ...extraForms], url.searchParams)[0]
+        if (!target) return route.fulfill({ status: 404, json: { message: 'QA missing form' } })
+        Object.assign(target, payload)
+        return route.fulfill({ json: target })
       }
       return route.fulfill({ json: [] })
     }
@@ -403,6 +430,240 @@ try {
     await page.getByRole('heading', { name: '중복 신청자 없음' }).waitFor()
   })
 
+  const oldFormId = '33333333-3333-4333-8333-333333333333'
+  const archiveTime = '2026-11-16T01:00:00Z'
+  function archiveFixtures(archived = false) {
+    form = { ...initialForm([q(1)]), title: 'Active campaign', group_tag: 'Current', archived_at: null }
+    extraForms = [{ ...structuredClone(form), id: oldFormId, title: 'Earlier campaign', group_tag: 'Previous', slug: 'earlier-link', archived_at: archived ? archiveTime : null }]
+    responseRows = [
+      response(2, { Name: 'Active applicant', Phone: '010-4826-7395' }),
+      { ...response(1, { Name: 'Earlier applicant', Phone: '01048267395' }), form_id: oldFormId },
+    ]
+  }
+  async function archiveDashboard(page, archived = false) {
+    archiveFixtures(archived)
+    await page.addInitScript(() => sessionStorage.setItem('admin_unlocked_version', '2026-08-03-admin-pin-keypad'))
+    await page.goto(`${origin}/dashboard`)
+    await page.locator(`[data-form-id="${formId}"]`).waitFor()
+  }
+  const oldCard = page => page.locator(`[data-form-id="${oldFormId}"]`)
+  const archiveTab = page => page.getByRole('tab', { name: /안 쓰는 폼/ })
+  const activeTab = page => page.getByRole('tab', { name: /사용 중/ })
+  async function readDownload(page, button) {
+    const pending = page.waitForEvent('download', { timeout: 20000 })
+    await button.click()
+    const download = await pending
+    const stream = await download.createReadStream()
+    const chunks = []
+    for await (const chunk of stream) chunks.push(chunk)
+    return Buffer.concat(chunks).toString('utf8')
+  }
+  await run('archive-move-reload-restore-preserves-data', async page => {
+    await archiveDashboard(page)
+    const original = structuredClone(extraForms[0]), answers = structuredClone(responseRows)
+    await oldCard(page).getByRole('button', { name: '안 쓰는 폼으로 이동' }).click()
+    await oldCard(page).waitFor({ state: 'detached' })
+    assert.match(await archiveTab(page).textContent(), /1/)
+    assert.equal(extraForms[0].slug, original.slug)
+    assert.equal(extraForms[0].is_published, true)
+    assert.deepEqual(extraForms[0].questions, original.questions)
+    assert.deepEqual(extraForms[0].settings, original.settings)
+    assert.deepEqual(responseRows, answers)
+    await page.reload()
+    await archiveTab(page).click()
+    await oldCard(page).waitFor()
+    await oldCard(page).getByRole('button', { name: '응답 보기', exact: true }).click()
+    await page.locator('aside').getByText('Earlier applicant', { exact: true }).waitFor()
+    await oldCard(page).getByRole('button', { name: '사용 중으로 복원' }).click()
+    await oldCard(page).waitFor({ state: 'detached' })
+    await page.getByRole('heading', { name: '안 쓰는 폼이 없습니다' }).waitFor()
+    await activeTab(page).click()
+    await oldCard(page).waitFor()
+    assert.equal(extraForms[0].archived_at, null)
+    assert.deepEqual(responseRows, answers)
+    assert.equal(writes.length, 2)
+    for (const payload of writes) assert.deepEqual(Object.keys(payload).sort(), ['archived_at', 'updated_at'])
+    const patches = requests.filter(r => r.method === 'PATCH')
+    assert.ok(patches.every(r => r.params.user_id === `eq.${userId}` && r.params.id === `eq.${oldFormId}`))
+    assert.ok(requests.every(r => r.method !== 'DELETE'))
+  })
+  await run('archive-failed-update-retains-form-and-can-retry', async page => {
+    await archiveDashboard(page)
+    failSave = true
+    await oldCard(page).getByRole('button', { name: '안 쓰는 폼으로 이동' }).click()
+    await page.getByText('폼을 옮기지 못했습니다. 다시 시도해주세요.', { exact: true }).waitFor()
+    assert.equal(await oldCard(page).count(), 1)
+    assert.equal(extraForms[0].archived_at, null)
+    failSave = false
+    await oldCard(page).getByRole('button', { name: '안 쓰는 폼으로 이동' }).click()
+    await oldCard(page).waitFor({ state: 'detached' })
+  })
+  await run('archive-double-click-only-one-write', async page => {
+    await archiveDashboard(page)
+    delaySave = 700
+    await oldCard(page).getByRole('button', { name: '안 쓰는 폼으로 이동' }).evaluate(button => { button.click(); button.click() })
+    await oldCard(page).waitFor({ state: 'detached' })
+    assert.equal(writes.length, 1)
+  })
+  await run('archive-last-active-form-and-empty-active-analysis', async page => {
+    await archiveDashboard(page, true)
+    await page.locator(`[data-form-id="${formId}"]`).getByRole('button', { name: '안 쓰는 폼으로 이동' }).click()
+    await page.getByRole('heading', { name: '사용 중인 폼이 없습니다' }).waitFor()
+    await archiveTab(page).click()
+    assert.equal(await page.locator('[data-form-id]').count(), 2)
+    await page.getByRole('button', { name: '중복 체크', exact: true }).click()
+    await page.getByRole('heading', { name: '중복 신청자 없음' }).waitFor()
+    await page.getByText('전체 0개 폼 · 0개 응답 분석', { exact: true }).waitFor()
+  })
+  await run('archive-duplicate-page-excludes-and-restores', async page => {
+    archiveFixtures()
+    await page.goto(`${origin}/duplicates`)
+    await page.getByText('2회 신청', { exact: true }).waitFor()
+    extraForms[0].archived_at = archiveTime
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.getByRole('heading', { name: '중복 신청자 없음' }).waitFor()
+    await page.getByText('전체 1개 폼 · 1개 응답 분석', { exact: true }).waitFor()
+    extraForms[0].archived_at = null
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.getByText('2회 신청', { exact: true }).waitFor()
+  })
+  await run('archive-response-badges-and-unique-filter-refresh', async page => {
+    archiveFixtures()
+    await page.goto(`${origin}/responses/${formId}`)
+    await page.getByText('다른폼 중복', { exact: true }).waitFor()
+    await page.getByRole('button', { name: /^중복 제외/ }).click()
+    assert.equal(await page.locator('input[type="checkbox"]').count(), 0)
+    extraForms[0].archived_at = archiveTime
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.locator('input[type="checkbox"]').waitFor()
+    assert.equal(await page.getByText('다른폼 중복', { exact: true }).count(), 0)
+    extraForms[0].archived_at = null
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.locator('input[type="checkbox"]').waitFor({ state: 'detached' })
+  })
+  await run('archive-local-duplicates-still-work', async page => {
+    archiveFixtures(true)
+    responseRows.unshift(response(3, { Name: 'Repeat applicant', Phone: '01048267395' }))
+    await page.goto(`${origin}/responses/${formId}`)
+    await page.getByText('2번째 신청!', { exact: true }).waitFor()
+    assert.equal(await page.getByText('다른폼 중복', { exact: true }).count(), 0)
+    await page.getByRole('button', { name: /^중복 제외/ }).click()
+    assert.equal(await page.locator('input[type="checkbox"]').count(), 1)
+  })
+  await run('archive-search-tabs-do-not-mix-active-and-stored', async page => {
+    await archiveDashboard(page, true)
+    const search = page.getByPlaceholder('제목, 메모, 그룹, 번호 앞 4자리 검색...')
+    await search.fill('4826')
+    await page.getByText('Active applicant', { exact: true }).waitFor()
+    assert.equal(await page.getByText('Earlier applicant', { exact: true }).count(), 0)
+    await archiveTab(page).click()
+    assert.equal(await search.inputValue(), '')
+    await search.fill('4826')
+    await page.getByText('Earlier applicant', { exact: true }).waitFor()
+    assert.equal(await page.getByText('Active applicant', { exact: true }).count(), 0)
+    await page.locator('header').getByRole('button', { name: '전체 응답', exact: true }).click()
+    await page.locator('aside').getByText('Active applicant', { exact: true }).waitFor()
+    assert.equal(await page.locator('aside').getByText('Earlier applicant', { exact: true }).count(), 0)
+  })
+  await run('archive-group-filter-resets-between-tabs', async page => {
+    await archiveDashboard(page, true)
+    await page.getByRole('button', { name: /^Current/ }).click()
+    await archiveTab(page).click()
+    await oldCard(page).waitFor()
+    assert.equal(await page.getByRole('button', { name: /^Current/ }).count(), 0)
+    await activeTab(page).click()
+    await page.locator(`[data-form-id="${formId}"]`).waitFor()
+  })
+  await run('archive-statistics-cache-and-csv-exclude-stored', async page => {
+    await archiveDashboard(page)
+    await page.getByRole('button', { name: '통계/CSV', exact: true }).click()
+    await page.getByRole('button', { name: '전체폼 CSV 다운로드' }).waitFor()
+    assert.deepEqual(await page.locator('[class*="statsSummaryGrid"] b').allTextContents(), ['2', '2', '1', '1'])
+    await oldCard(page).getByRole('button', { name: '안 쓰는 폼으로 이동' }).click()
+    await oldCard(page).waitFor({ state: 'detached' })
+    await page.getByRole('button', { name: '통계/CSV', exact: true }).click()
+    await page.getByRole('button', { name: '전체폼 CSV 다운로드' }).waitFor()
+    const csv = await readDownload(page, page.getByRole('button', { name: '전체폼 CSV 다운로드' }))
+    assert.ok(csv.includes('Active applicant'))
+    assert.ok(!csv.includes('Earlier applicant') && !csv.includes('Earlier campaign'))
+    assert.deepEqual(await page.locator('[class*="statsSummaryGrid"] b').allTextContents(), ['1', '1', '1', '0'])
+  })
+  await run('archive-late-statistics-request-cannot-restore-old-cache', async page => {
+    await archiveDashboard(page)
+    delayResponses = 900
+    await page.getByRole('button', { name: '통계/CSV', exact: true }).click()
+    await oldCard(page).getByRole('button', { name: '안 쓰는 폼으로 이동' }).click()
+    await oldCard(page).waitFor({ state: 'detached' })
+    await page.waitForTimeout(1100)
+    delayResponses = 0
+    await page.getByRole('button', { name: '통계/CSV', exact: true }).click()
+    await page.getByRole('button', { name: '전체폼 CSV 다운로드' }).waitFor()
+    assert.deepEqual(await page.locator('[class*="statsSummaryGrid"] b').allTextContents(), ['1', '1', '1', '0'])
+  })
+  await run('archive-late-search-request-cannot-cross-tabs', async page => {
+    await archiveDashboard(page, true)
+    delayResponses = 750
+    const search = page.getByPlaceholder('제목, 메모, 그룹, 번호 앞 4자리 검색...')
+    await search.fill('4826')
+    await archiveTab(page).click()
+    delayResponses = 0
+    await search.fill('4826')
+    await page.getByText('Earlier applicant', { exact: true }).waitFor()
+    await page.waitForTimeout(1000)
+    assert.equal(await page.getByText('Active applicant', { exact: true }).count(), 0)
+    assert.equal(await page.getByText('Earlier applicant', { exact: true }).count(), 1)
+  })
+  await run('archive-ai-calculation-refetches-active-forms-and-csv', async page => {
+    archiveFixtures()
+    await page.goto(`${origin}/ai-calc`)
+    const calculate = page.getByRole('button', { name: '중복 제외 DB 계산', exact: true })
+    await page.waitForFunction(() => [...document.querySelectorAll('button')].some(b => b.textContent === '중복 제외 DB 계산' && !b.disabled))
+    extraForms[0].archived_at = archiveTime
+    await calculate.click()
+    await page.getByText('중복 그룹이 없습니다.', { exact: true }).waitFor()
+    const values = await page.locator('[class*="summaryGrid"] b').allTextContents()
+    assert.deepEqual(values.slice(0, 4), ['1', '1', '1', '0'])
+    const csv = await readDownload(page, page.getByRole('button', { name: '중복처리 전체 CSV', exact: true }))
+    assert.ok(csv.includes('Active applicant') && !csv.includes('Earlier applicant'))
+    const refreshed = page.waitForResponse(res => res.url().includes('/rest/v1/forms') && res.request().method() === 'GET')
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await refreshed
+    await page.getByRole('heading', { name: '정확한 계산 결과' }).waitFor()
+    extraForms[0].archived_at = null
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.getByRole('heading', { name: '계산 전입니다' }).waitFor()
+    await calculate.click()
+    await page.getByRole('heading', { name: '정확한 계산 결과' }).waitFor()
+    assert.deepEqual((await page.locator('[class*="summaryGrid"] b').allTextContents()).slice(0, 4), ['2', '2', '1', '1'])
+  })
+  await run('archive-public-link-and-editor-save-preserve-state', async page => {
+    archiveFixtures(true)
+    extraForms[0].settings.useStart = false
+    await page.goto(`${origin}/f/earlier-link`)
+    await page.frameLocator('iframe').locator('#f1').waitFor()
+    await page.goto(`${origin}/builder/${oldFormId}`)
+    await label(page, 0).fill('Archived question edited')
+    await page.getByRole('button', { name: /저장/ }).first().click()
+    await page.waitForFunction(() => document.body.textContent.includes('저장되었습니다'))
+    assert.equal(extraForms[0].archived_at, archiveTime)
+    assert.equal(extraForms[0].slug, 'earlier-link')
+    assert.equal(extraForms[0].is_published, true)
+    assert.equal(responseRows.length, 2)
+  })
+  for (const width of [320, 390, 1440]) for (const theme of ['light', 'dark']) await run(`archive-layout-${theme}-${width}`, async page => {
+    await page.addInitScript(theme => localStorage.setItem('appTheme.v2', theme), theme)
+    await archiveDashboard(page, true)
+    await archiveTab(page).click()
+    await oldCard(page).waitFor()
+    assert.equal(await page.locator('html').getAttribute('data-theme'), theme)
+    const bounds = await page.locator('[role="tab"], [data-form-id], [aria-label="사용 중으로 복원"]').evaluateAll(nodes => nodes.map(node => {
+      const rect = node.getBoundingClientRect()
+      return { text: node.getAttribute('aria-label') || node.textContent.slice(0, 30), left: rect.left, right: rect.right, width: innerWidth, clipped: node.scrollWidth > node.clientWidth + 2 }
+    }))
+    assert.ok(bounds.every(r => r.left >= 0 && r.right <= r.width + 1 && !r.clipped), JSON.stringify(bounds))
+    await page.screenshot({ path: path.join(output, `archive-${theme}-${width}.png`), fullPage: true })
+  }, { width, height: 900 })
+
   for (const newForm of [false, true]) await run(`supplement-save-in-flight-${newForm ? 'new' : 'existing'}`, async page => {
     if (newForm) {
       await page.goto(`${origin}/builder`)
@@ -450,7 +711,16 @@ try {
     await page.locator('#g1 .ci').first().click()
     if (layout === 'steps') { await page.locator('#sl0 .nb').click(); await settled(page) }
     await page.locator('#g2 .ci').first().click()
-    await page.locator('#sb').click(); await submitted(page)
+    await page.locator('#sb').click()
+    if (layout === 'steps') {
+      await settled(page)
+      assert.equal(await page.locator('#sl0').isVisible(), true)
+      assert.equal(await page.evaluate(() => window.__submissions.length), 0)
+      await page.locator('#sl0 .nb').click(); await settled(page)
+      await page.locator('#g2 .ci').nth(1).click()
+      await page.locator('#sb').click()
+    }
+    await submitted(page)
     assert.equal(validateFormAnswers(await page.evaluate(() => window.__submissions[0].answers), { questions }), '')
   })
 

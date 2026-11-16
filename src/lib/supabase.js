@@ -41,14 +41,26 @@ export async function getUser() {
 }
 
 // 폼 목록 가져오기
-export async function getForms(userId) {
-  const { data, error } = await supabase
+export async function getForms(userId, { includeArchived = false, columns } = {}) {
+  let query = supabase
     .from('forms')
-    .select('id, title, theme_c1, theme_c2, is_published, slug, created_at, updated_at, memo, group_tag, sheet_id, sheet_url, questions')
+    .select(columns || 'id, title, theme_c1, theme_c2, is_published, slug, created_at, updated_at, memo, group_tag, sheet_id, sheet_url, questions, archived_at')
     .eq('user_id', userId)
     .order('updated_at', { ascending: false })
+  if (!includeArchived) query = query.is('archived_at', null)
+  const { data, error } = await query
   if (error) throw error
   return data || []
+}
+
+export async function setFormArchived(userId, formId, archived) {
+  const now = new Date().toISOString()
+  const { data, error } = await supabase.from('forms')
+    .update({ archived_at: archived ? now : null, updated_at: now })
+    .eq('id', formId).eq('user_id', userId)
+    .select('id, archived_at, updated_at').single()
+  if (error) throw error
+  return data
 }
 
 // 폼 하나 가져오기
