@@ -8,14 +8,18 @@ export const config = {
   rateLimit: { action: 'rate_limit', aggregateBy: ['ip', 'domain'], windowSize: 60, windowLimit: 10 },
 }
 
+// Our own request pages on other addresses post here too, so any origin may send (no cookies are involved).
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' }
+
 export default async function submitResponse(request, context) {
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
   const headers = Object.fromEntries(request.headers)
   delete headers['x-forwarded-for']
   delete headers['x-real-ip']
   delete headers['client-ip']
   headers['x-nf-client-connection-ip'] = context.ip || ''
   const result = await handler({ httpMethod: request.method, headers, body: await request.text() })
-  return new Response(result.body, { status: result.statusCode, headers: result.headers })
+  return new Response(result.body, { status: result.statusCode, headers: { ...result.headers, ...CORS } })
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i

@@ -54,3 +54,13 @@ test('passes the submission and server-observed IP to Supabase', async () => {
     else process.env.FORM_SUBMIT_TOKEN = previousToken
   }
 })
+
+test('request pages on other addresses may post: preflight and replies carry CORS headers', async () => {
+  const { default: submitResponse } = await import('../netlify/functions/submit-response.mjs')
+  const pre = await submitResponse(new Request('https://x/api/submit-response', { method: 'OPTIONS' }), {})
+  assert.equal(pre.status, 204)
+  assert.equal(pre.headers.get('access-control-allow-origin'), '*')
+  const get = await submitResponse(new Request('https://x/api/submit-response'), {})
+  assert.equal(get.status, 405)
+  assert.equal(get.headers.get('access-control-allow-origin'), '*')
+})

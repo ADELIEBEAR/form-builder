@@ -12,7 +12,7 @@ export function validateFormAnswers(answers, form) {
   const keys = getAnswerKeys(questions)
   const known = new Set(keys)
   for (const [key, value] of Object.entries(answers)) {
-    if (['_ts', '_formTitle'].includes(key)) {
+    if (['_ts', '_formTitle', '_from'].includes(key)) {
       if (typeof value !== 'string' || value.length > 500) return '응답 메타정보가 올바르지 않습니다.'
       continue
     }
