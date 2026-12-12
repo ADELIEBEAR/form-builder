@@ -181,9 +181,19 @@ export async function unpublishForm(formId) {
   if (error) throw error
 }
 
-// slug로 공개 폼 가져오기 (로그인 없이)
+let publicFormClient
+
+// Keep the public form read separate from the signed-in editor session.
 export async function getFormBySlug(slug) {
-  const { data, error } = await supabase
+  publicFormClient ??= createClient(supabaseUrl, supabaseAnonKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+      detectSessionInUrl: false,
+      storageKey: 'form-builder-public-reader',
+    },
+  })
+  const { data, error } = await publicFormClient
     .from('forms')
     .select('id, title, questions, settings, theme_c1, theme_c2, cover_url, background_url')
     .eq('slug', slug)
