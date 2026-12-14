@@ -1,16 +1,20 @@
-export const config = { path: '/*' }
+import { isBlockedClient } from '../lib/client-address.js'
 
-function normalizedAddress(value) {
-  return String(value ?? '').trim().toLowerCase().replace(/^::ffff:/, '')
+// The submission function checks the same blocklist on the direct connection.
+// Proxying it through context.next() can replace the visitor IP with the relay IP.
+export const config = {
+  path: '/*',
+  excludedPath: [
+    '/api/submit-response',
+    '/api/submit-response/',
+    '/.netlify/functions/submit-response',
+    '/.netlify/functions/submit-response/',
+  ],
 }
 
 export default function blockReportedClient(_request, context) {
-  const visitor = normalizedAddress(context.ip)
-  const denied = (globalThis.Netlify?.env?.get('FORM_BUILDER_BLOCKED_CLIENT_IPS') ?? '')
-    .split(/[\s,]+/)
-    .map(normalizedAddress)
-
-  if (!visitor || !denied.includes(visitor)) return context.next()
+  const blocklist = globalThis.Netlify?.env?.get('FORM_BUILDER_BLOCKED_CLIENT_IPS')
+  if (!isBlockedClient(context.ip, blocklist)) return context.next()
   return new Response('Forbidden', {
     status: 403,
     headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8' },

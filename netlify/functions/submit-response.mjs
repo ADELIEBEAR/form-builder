@@ -2,6 +2,7 @@ import { isIP } from 'node:net'
 import { responseIssue } from '../../src/lib/responseIntegrity.js'
 import { inspectSpreadsheetCell } from '../../src/lib/spreadsheetSafety.js'
 import { validateFormAnswers } from '../lib/submission-validation.mjs'
+import { isBlockedClient, normalizedAddress } from '../lib/client-address.js'
 
 function env(key) { return globalThis.Netlify?.env?.get(key) ?? process.env[key] }
 
@@ -13,12 +14,14 @@ export const config = {
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' }
 
 export default async function submitResponse(request, context) {
+  if (isBlockedClient(context.ip, env('FORM_BUILDER_BLOCKED_CLIENT_IPS'))) {
+    return new Response('Forbidden', { status: 403, headers: { ...CORS, 'Cache-Control': 'no-store' } })
+  }
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
-  const headers = Object.fromEntries(request.headers)
-  delete headers['x-forwarded-for']
-  delete headers['x-real-ip']
-  delete headers['client-ip']
-  headers['x-nf-client-connection-ip'] = context.ip || ''
+  const headers = {
+    'content-type': request.headers.get('content-type'),
+    'x-nf-client-connection-ip': context.ip,
+  }
   const result = await handler({ httpMethod: request.method, headers, body: await request.text() })
   return new Response(result.body, { status: result.statusCode, headers: { ...result.headers, ...CORS } })
 }
@@ -30,15 +33,8 @@ export function getClientIp(headers = {}) {
     Object.entries(headers).map(([key, value]) => [String(key).toLowerCase(), value])
   )
 
-  const candidates = [
-    normalized['x-nf-client-connection-ip'],
-  ]
-
-  for (const candidate of candidates) {
-    const value = String(candidate || '').trim().replace(/^::ffff:/, '')
-    if (isIP(value)) return value
-  }
-  return null
+  const value = normalizedAddress(normalized['x-nf-client-connection-ip'])
+  return isIP(value) ? value : null
 }
 
 export async function handler(event) {
