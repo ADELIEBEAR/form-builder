@@ -5,6 +5,7 @@ import { getForms, getResponsesForForms } from '../lib/supabase'
 import s from './AiCalc.module.css'
 
 import { normalizePhone } from '../lib/phoneValidation'
+import { csvCell } from '../lib/spreadsheetSafety'
 function looksLikePhone(v) { return /^010\d{8}$/.test(normalizePhone(v)) }
 function formatPhone(v) {
   const n = normalizePhone(v)
@@ -28,10 +29,6 @@ function dateEndIso(value) {
   if (!value) return null
   const [y, m, d] = value.split('-').map(Number)
   return new Date(y, m - 1, d + 1, 0, 0, 0, 0).toISOString()
-}
-function csvCell(value) {
-  const s = value == null ? '' : String(value)
-  return `"${s.replace(/"/g, '""')}"`
 }
 function downloadCsv(filename, rows) {
   const csv = '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\n')

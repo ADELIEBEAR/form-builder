@@ -29,5 +29,7 @@ test('minified production generator preserves embedded validation and branch fun
     element('fphone').value = '01000000000'
     assert.equal(context.vld(0), false)
     assert.deepEqual(Array.from(context.responsePath()), [0])
+    assert.equal(vm.runInContext('checkSpreadsheetCell("=42").safeText', context), '[text] =42')
+    assert.equal(vm.runInContext('checkSpreadsheetCell("+82 10-4826-7395").safeText', context), '+82 10-4826-7395')
   }
 })

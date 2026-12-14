@@ -1,5 +1,6 @@
 import { isIP } from 'node:net'
 import { responseIssue } from '../../src/lib/responseIntegrity.js'
+import { inspectSpreadsheetCell } from '../../src/lib/spreadsheetSafety.js'
 import { validateFormAnswers } from '../lib/submission-validation.mjs'
 
 function env(key) { return globalThis.Netlify?.env?.get(key) ?? process.env[key] }
@@ -56,6 +57,9 @@ export async function handler(event) {
     return json(400, { error: '폼 응답 형식이 올바르지 않습니다.' })
   }
   if (responseIssue(answers)) return json(400, { error: '정상 신청 내용만 제출할 수 있습니다.' })
+  if (Object.values(answers).some(value => typeof value === 'string' && inspectSpreadsheetCell(value).unsafe)) {
+    return json(400, { error: '답변에 수식 형식의 문자를 입력할 수 없습니다.' })
+  }
 
   const supabaseUrl = env('SUPABASE_URL') || env('VITE_SUPABASE_URL')
   const supabaseAnonKey = env('SUPABASE_ANON_KEY') || env('VITE_SUPABASE_ANON_KEY')

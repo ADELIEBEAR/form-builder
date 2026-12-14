@@ -10,6 +10,7 @@ import s from './Dashboard.module.css'
 import { useTheme } from '../lib/themeContext'
 import { orderAnswerKeys } from '../lib/answerOrder'
 import { normalizePhone } from '../lib/phoneValidation'
+import { csvCell } from '../lib/spreadsheetSafety'
 
 const RESULTS_PATH = '/responses'
 const MIN_LOCAL_PHONE_SEARCH_DIGITS = 4
@@ -64,10 +65,6 @@ function answerPriority(label) {
   if (/필요|받고|링크|자료|선택|정보|보고싶/.test(text)) return 2
   if (/개인정보|동의/.test(text)) return 9
   return 5
-}
-function csvCell(value) {
-  const s = value == null ? '' : String(value)
-  return `"${s.replace(/"/g, '""')}"`
 }
 function downloadCsv(filename, rows) {
   const csv = '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\n')

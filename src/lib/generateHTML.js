@@ -8,6 +8,7 @@ import { getAnswerKeys } from './answerKeys.js'
 import { readableButtonColors } from './buttonColors.js'
 import { isPhoneQuestion, isValidPhone } from './phoneValidation.js'
 import { getLookCSS } from './formLook.js'
+import { inspectSpreadsheetCell } from './spreadsheetSafety.js'
 
 function esc(s) {
   return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;')
@@ -439,6 +440,7 @@ const BRANCH=${branchMap};
 const QS=${scriptJSON(questions.map(q=>({id:q.id,type:q.type,required:!!q.required})))};
 const ANSWER_KEYS=${scriptJSON(answerKeys)};
 const getFormPath=${getSinglePagePath.toString()};
+const checkSpreadsheetCell=${inspectSpreadsheetCell.toString()};
 const HIST=[];
 let cur=${singlePage?'0':'-1'},anim=false,submitted=false;
 let qzScore=0,qzTotal=0,qzDone={};
@@ -584,6 +586,9 @@ function finishForm(){
     qzTotal++;if(ok)qzScore++;
     ans[ANSWER_KEYS[i]]=(ok?'✅정답':'❌오답')+'(선택:'+selected.querySelector('span').textContent+')';
   });
+  if(Object.values(ans).some(value=>checkSpreadsheetCell(value).unsafe)){
+    tst('답변에 수식 형식의 문자를 입력할 수 없습니다.','fail');return;
+  }
   submitted=true;
   ans._ts=new Date().toLocaleString('ko-KR');
   ans._formTitle=${JSON.stringify(title || '').replace(/</g, '\\u003c')};
@@ -592,7 +597,10 @@ function finishForm(){
   completeForm();
 }
 function completeForm(){
-  if(SU){try{Promise.resolve(fetch(SU,{method:'POST',mode:'no-cors',headers:{'Content-Type':'application/json'},body:JSON.stringify(ans)})).catch(()=>{});}catch(e){}}
+  if(SU){try{
+    const sheetAnswers=Object.fromEntries(Object.entries(ans).map(([key,value])=>[checkSpreadsheetCell(key).safeText,checkSpreadsheetCell(value).safeText]));
+    Promise.resolve(fetch(SU,{method:'POST',mode:'no-cors',headers:{'Content-Type':'application/json'},body:JSON.stringify(sheetAnswers)})).catch(()=>{});
+  }catch(e){}}
   const f=cur;cur=TOTAL;
   const dn=document.getElementById('dn');
   if(dn){const nk='${esc2(firstShortLabel)}';if(ans[nk])dn.textContent=ans[nk]+', ';}

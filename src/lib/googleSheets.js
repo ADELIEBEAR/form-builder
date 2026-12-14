@@ -67,7 +67,7 @@ export async function appendToSheet(sheetId, accessToken, headers, values) {
   const rows = hasHeader ? [values] : [headers, values]
 
   await fetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/응답!A1:append?valueInputOption=USER_ENTERED`,
+    `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/응답!A1:append?valueInputOption=RAW`,
     {
       method: 'POST',
       headers: {

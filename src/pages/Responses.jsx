@@ -7,6 +7,7 @@ import s from './Responses.module.css'
 import { orderAnswerKeys } from '../lib/answerOrder'
 import { mergeResponseUpdates, responseSyncStart } from '../lib/responseSync'
 import { normalizePhone } from '../lib/phoneValidation'
+import { csvCell } from '../lib/spreadsheetSafety'
 
 // 전화번호 정규화 — 하이픈/공백 제거
 // 한국 전화번호 패턴만 인식 (010/011/016/017/018/019 + 7~8자리)
@@ -343,7 +344,7 @@ export default function Responses() {
       const tags = getDupeInfo(r).filter(i => i.type === 'cross' || i.isDuplicate).map(i => i.type === 'same' ? `같은폼 ${i.order}번째 신청!` : `다른폼 ${i.count}건`).join(' / ')
       return [new Date(r.submitted_at).toLocaleString('ko-KR'), r.ip_address || '', tags, ...allKeys.map(k=>r.answers?.[k]?formatVal(r.answers[k]):'')]
     })
-    const csv=[headers,...rows].map(row=>row.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',')).join('\n')
+    const csv=[headers,...rows].map(row=>row.map(csvCell).join(',')).join('\n')
     const blob=new Blob(['\uFEFF'+csv],{type:'text/csv;charset=utf-8'})
     const a=document.createElement('a'); a.href=URL.createObjectURL(blob)
     a.download=`${form?.title||'응답'}_${new Date().toLocaleDateString('ko-KR')}.csv`; a.click()
