@@ -244,12 +244,17 @@ export async function submitResponse(formId, answers) {
 }
 
 // 응답 목록 가져오기 (폼 주인만)
-export async function getResponses(formId, options = {}) {
+export function getResponses(formId, options = {}) {
+  return getResponseReport([formId], options)
+}
+
+export async function getResponseReport(formIds, options = {}) {
+  if (!formIds?.length) return []
   return fetchAllResponsePages((before) => {
     let q = supabase
-      .from('responses')
-      .select('id, form_id, answers, submitted_at, ip_address')
-      .eq('form_id', formId)
+      .from('response_report')
+      .select('id, form_id, answers, submitted_at, ip_display')
+      .in('form_id', formIds)
 
     if (options.from) q = q.gte('submitted_at', options.from)
     if (options.to) q = q.lt('submitted_at', options.to)

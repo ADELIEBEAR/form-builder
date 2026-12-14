@@ -54,7 +54,7 @@ await context.route('**/*', async route => {
       } else assert.equal(req.method(), 'GET')
       return route.fulfill({ json: req.headers().accept?.includes('vnd.pgrst.object') ? rows[0] : rows })
     }
-    if (url.pathname === '/rest/v1/responses') {
+    if (url.pathname === '/rest/v1/responses' || url.pathname === '/rest/v1/response_report') {
       assert.equal(req.method(), 'GET')
       return route.fulfill({ json: responses.filter(row => matches(row, url.searchParams)) })
     }

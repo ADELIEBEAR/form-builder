@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
-import { getForms, setFormArchived, duplicateForm, publishForm, unpublishForm, signOut, getResponsesForForms, optimizeExistingFormImages } from '../lib/supabase'
+import { getForms, setFormArchived, duplicateForm, publishForm, unpublishForm, signOut, getResponsesForForms, getResponseReport, optimizeExistingFormImages } from '../lib/supabase'
 import { Archive, ArchiveRestore } from 'lucide-react'
 import { formatBytes } from '../lib/imageAssets'
 import { supabase } from '../lib/supabase'
@@ -475,7 +475,7 @@ export default function Dashboard() {
     setAllRespData(null)
     try {
       const scopeForms = scope === 'archived' ? archivedForms : forms
-      const data = await getResponsesForForms(scopeForms.map(f => f.id), 'id, form_id, answers, submitted_at, ip_address')
+      const data = await getResponseReport(scopeForms.map(f => f.id))
       if (allRespRequest.current !== request || request.version !== dataVersion.current) return
       setAllRespData(data || [])
     } catch { if (allRespRequest.current === request) showToast('전체 응답을 불러오지 못했습니다.', 'fail') }
@@ -540,7 +540,7 @@ export default function Dashboard() {
     setStatsLoading(true)
     setStatsAiText('')
     try {
-      const responses = await getResponsesForForms(forms.map(f => f.id), 'id, form_id, answers, submitted_at', getStatsOptions())
+      const responses = await getResponseReport(forms.map(f => f.id), getStatsOptions())
       if (version !== dataVersion.current) return null
       const dupeAnalysis = buildDuplicateAnalysis(responses || [], forms)
       const rows = buildStatsRows(responses || []).map(row => ({
@@ -573,13 +573,13 @@ export default function Dashboard() {
     const formMap = Object.fromEntries(forms.map(f => [f.id, f]))
     const dupeAnalysis = report.dupes || buildDuplicateAnalysis(responses || [], forms)
     const keys = orderAnswerKeys([...new Set(responses.flatMap(r => Object.keys(r.answers || {}).filter(k => !k.startsWith('_'))))], responses)
-    const header = ['폼명', '그룹', '제출일시', '전화번호', '중복여부', '중복구분', '동일번호 전체응답수', '동일번호 참여폼수', '같은폼 동일번호 응답수', ...keys]
+    const header = ['폼명', '그룹', '제출일시', '전화번호', '중복여부', '중복구분', '동일번호 전체응답수', '동일번호 참여폼수', '같은폼 동일번호 응답수', ...keys, 'IP 주소']
     const rows = responses.map(r => {
       const f = formMap[r.form_id] || {}
       const submitted = new Date(r.submitted_at).toLocaleString('ko-KR')
       const info = dupeAnalysis.infoByResponse.get(r.id)
       const phone = info?.formattedPhone || extractPhonesFromAnswers(r.answers)[0] || ''
-      return [f.title || '제목 없음', f.group_tag || '', submitted, phone, info?.duplicate ? '중복' : '', info?.kind || '', info?.totalForPhone || '', info?.formCount || '', info?.sameFormCount || '', ...keys.map(k => r.answers?.[k] ?? '')]
+      return [f.title || '제목 없음', f.group_tag || '', submitted, phone, info?.duplicate ? '중복' : '', info?.kind || '', info?.totalForPhone || '', info?.formCount || '', info?.sameFormCount || '', ...keys.map(k => r.answers?.[k] ?? ''), r.ip_display || '']
     })
 
     const period = statsFrom || statsTo ? `${safeFilePart(statsFrom || 'start')}_${safeFilePart(statsTo || 'end')}` : 'all'
@@ -1061,7 +1061,7 @@ export default function Dashboard() {
                       <div className={s.phoneResultMeta}>
                         <span>DB: {item.form.group_tag || item.form.memo || '미지정'}</span>
                         <span>응답 ID: {String(item.response.id).slice(0, 8)}</span>
-                        <span className={s.phoneResultIp}>IP: {item.response.ip_address || '기록 없음'}</span>
+                        <span className={s.phoneResultIp}>IP: {item.response.ip_display || '기록 없음'}</span>
                       </div>
                       <div className={s.phoneAnswerPreview}>
                         {getFirstAnswers(item.response, item.form).map(([k, v, rawKey]) => (
@@ -1422,7 +1422,7 @@ export default function Dashboard() {
                           <div className={s.phoneResultMeta}>
                             <span>DB: {item.form.group_tag || item.form.memo || '미지정'}</span>
                             <span>응답 ID: {String(item.response.id).slice(0, 8)}</span>
-                            <span className={s.phoneResultIp}>IP: {item.response.ip_address || '기록 없음'}</span>
+                            <span className={s.phoneResultIp}>IP: {item.response.ip_display || '기록 없음'}</span>
                           </div>
                           <div className={s.phoneAnswerPreview}>
                             {getFirstAnswers(item.response, item.form).map(([k, v, rawKey]) => (
@@ -1459,7 +1459,7 @@ export default function Dashboard() {
                       <div className={s.phoneResultMeta}>
                         <span>DB: {form?.group_tag || form?.memo || '미지정'}</span>
                         <span>응답 ID: {String(r.id).slice(0, 8)}</span>
-                        <span className={s.phoneResultIp}>IP: {r.ip_address || '기록 없음'}</span>
+                        <span className={s.phoneResultIp}>IP: {r.ip_display || '기록 없음'}</span>
                       </div>
                       <div className={s.phoneAnswerPreview}>
                         {getFirstAnswers(r, form).map(([k, v, rawKey]) => (

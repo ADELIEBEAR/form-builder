@@ -84,7 +84,7 @@ async function run(name, task, viewport = { width: 1440, height: 1000 }) {
     const req = route.request(), url = new URL(req.url())
     if (url.hostname === 'qa.invalid') {
       requests.push({ method: req.method(), path: url.pathname, params: Object.fromEntries(url.searchParams) })
-      if (url.pathname === '/rest/v1/responses') {
+      if (url.pathname === '/rest/v1/responses' || url.pathname === '/rest/v1/response_report') {
         const rows = structuredClone(filterRows(responseRows, url.searchParams))
         if (delayResponses) await new Promise(resolve => setTimeout(resolve, delayResponses))
         return route.fulfill({ json: rows })
@@ -458,6 +458,38 @@ try {
     for await (const chunk of stream) chunks.push(chunk)
     return Buffer.concat(chunks).toString('utf8')
   }
+  await run('admin-ip-report-search-and-form-csv', async page => {
+    responseRows = [
+      { ...response(2, { Name: 'Unresolved' }), ip_display: '_' },
+      { ...response(1, { Name: 'Unchanged' }), ip_display: '2001:db8::23' },
+    ]
+    await page.goto(`${origin}/responses/${formId}`)
+    await page.getByRole('button', { name: '표', exact: true }).click()
+    await page.getByText('_', { exact: true }).waitFor()
+    assert.equal(await page.getByText(/예시 주소|미복구/).count(), 0)
+    assert.ok(requests.some(r => r.path.endsWith('/response_report') && r.params.select.includes('ip_display')))
+    const csv = await readDownload(page, page.getByRole('button', { name: /전체 CSV/ }))
+    assert.ok(csv.includes(',"_",') && csv.includes('2001:db8::23') && !csv.includes('"192.0.2.1"'))
+    assert.ok(csv.includes('"IP 주소"') && !/예시 주소|미복구/.test(csv))
+    await page.getByPlaceholder('응답 내용 검색...').fill('_')
+    assert.equal(await page.locator('tbody tr').count(), 1)
+    await page.locator('tbody input[type="checkbox"]').check()
+    const picked = await readDownload(page, page.getByRole('button', { name: /선택 다운로드/ }))
+    assert.ok(picked.includes(',"_",') && !picked.includes('2001:db8::23'))
+    await page.getByPlaceholder('응답 내용 검색...').fill('2001:db8::23')
+    const real = await readDownload(page, page.getByRole('button', { name: /전체 CSV/ }))
+    assert.ok(real.includes('2001:db8::23') && !real.includes('예시 주소'))
+  })
+  await run('admin-ip-report-dashboard-and-all-forms-csv', async page => {
+    await archiveDashboard(page, true)
+    responseRows[0].ip_display = '_'
+    await page.locator('header').getByRole('button', { name: '전체 응답', exact: true }).click()
+    await page.locator('aside').getByText('IP: _', { exact: true }).waitFor()
+    assert.equal(await page.locator('aside').getByText(/예시 주소|미복구/).count(), 0)
+    await page.getByRole('button', { name: '통계/CSV', exact: true }).click()
+    const csv = await readDownload(page, page.getByRole('button', { name: '전체폼 CSV 다운로드' }))
+    assert.ok(csv.includes('"IP 주소"') && csv.trimEnd().endsWith(',"_"') && !csv.includes('Earlier applicant'))
+  })
   await run('archive-move-reload-restore-preserves-data', async page => {
     await archiveDashboard(page)
     const original = structuredClone(extraForms[0]), answers = structuredClone(responseRows)
