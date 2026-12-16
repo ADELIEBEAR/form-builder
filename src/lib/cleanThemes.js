@@ -363,7 +363,7 @@ html body:has(#ss.active){padding-top:0}
 #ss .stit{font-family:'Gmarket Sans',sans-serif;font-size:clamp(46px,15.5vw,68px);font-weight:700;line-height:1.08;letter-spacing:-.04em;margin-bottom:14px;filter:drop-shadow(0 3px 0 #fff) drop-shadow(0 8px 12px rgba(0,0,0,.14))}
 #ss .stit .t1:not(:only-of-type){font-size:.6em;color:${c1};-webkit-text-fill-color:${c1}}
 #ss .cover-image{order:1;margin:18px 0 0}
-#ss .card>.sbt,#ss .card>.sbt+div{display:none}
+body:has(#lcta) #ss .card>.sbt,body:has(#lcta) #ss .card>.sbt+div{display:none}
 #ss .sfoot{order:1}
 #ss .lsn{order:2;margin:0 -20px;padding:48px 20px;border-radius:0;background:#fff}
 #ss .ls-lst{padding-bottom:0}#ss .ls-lst+.ls-lrv{padding-top:14px}
