@@ -1,6 +1,7 @@
 import { isIP } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { responseIdFor } from '../../supabase/functions/form-maker-sheet-sync/response-proof.mjs'
+import { containsProbe, incidentAutomation, trafficClass } from '../../supabase/functions/_shared/submission-guard.mjs'
 import { responseIssue } from '../../src/lib/responseIntegrity.js'
 import { inspectSpreadsheetCell } from '../../src/lib/spreadsheetSafety.js'
 import { validateFormAnswers } from '../lib/submission-validation.mjs'
@@ -14,7 +15,6 @@ export const config = {
 
 // Our own request pages on other addresses post here too, so any origin may send (no cookies are involved).
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' }
-const INCIDENT_BLOCKED_IPS = '194.36.25.113'
 const INTERNAL_SIGNUP_FORMS = new Set(['db-3tc93', 'db-2r6zb', 'db-5r2xj'])
 const INTERNAL_SIGNUP_FORM_IDS = new Set([
   '0c3aa6c6-b0d8-4625-aed4-dd9131913ec9',
@@ -23,13 +23,15 @@ const INTERNAL_SIGNUP_FORM_IDS = new Set([
 ])
 
 export default async function submitResponse(request, context) {
-  if (isBlockedClient(context.ip, `${env('FORM_BUILDER_BLOCKED_CLIENT_IPS') || ''},${INCIDENT_BLOCKED_IPS}`)) {
+  if (isBlockedClient(context.ip, env('FORM_BUILDER_BLOCKED_CLIENT_IPS')) ||
+      (request.method === 'POST' && incidentAutomation(request.headers))) {
     return new Response('Forbidden', { status: 403, headers: { ...CORS, 'Cache-Control': 'no-store' } })
   }
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
   const headers = {
     'content-type': request.headers.get('content-type'),
     'x-nf-client-connection-ip': context.ip,
+    'x-fb-traffic': trafficClass(request.headers),
   }
   const result = await handler({ httpMethod: request.method, headers, body: await request.text() }, context)
   return new Response(result.body, { status: result.statusCode, headers: { ...result.headers, ...CORS } })
@@ -82,6 +84,7 @@ export async function handler(event, context) {
   if (Object.values(answers).some(value => typeof value === 'string' && inspectSpreadsheetCell(value).unsafe)) {
     return json(400, { error: '답변에 수식 형식의 문자를 입력할 수 없습니다.' })
   }
+  if (containsProbe(payload)) return json(403, { error: '요청을 처리할 수 없습니다.' })
 
   const supabaseUrl = env('SUPABASE_URL') || env('VITE_SUPABASE_URL')
   const supabaseAnonKey = env('SUPABASE_ANON_KEY') || env('VITE_SUPABASE_ANON_KEY')
@@ -108,6 +111,7 @@ export async function handler(event, context) {
       Authorization: `Bearer ${supabaseAnonKey}`,
       'Content-Type': 'application/json',
       'x-form-submit-token': submitToken,
+      'x-fb-traffic': event.headers?.['x-fb-traffic'] === 'script' ? 'script' : 'form',
       Prefer: 'return=minimal',
     },
     body: JSON.stringify({
@@ -118,6 +122,7 @@ export async function handler(event, context) {
     }),
   })
 
+  if (response.status === 429) return json(429, { error: '잠시 후 다시 신청해 주세요.' })
   if (!response.ok) {
     console.error('Supabase response insert failed:', response.status)
     return json(502, { error: '응답을 저장하지 못했습니다.' })
@@ -133,6 +138,7 @@ function json(statusCode, body) {
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...(statusCode === 429 ? { 'Retry-After': '120' } : {}),
     },
     body: JSON.stringify(body),
   }

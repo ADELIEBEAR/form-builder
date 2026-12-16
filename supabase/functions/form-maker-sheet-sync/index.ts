@@ -1,6 +1,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.112.0'
 import { safeBackupCell } from './security.mjs'
 import { backupResponse, writeBackup } from './backup.mjs'
+import { incidentAutomation, reportedAddress } from '../_shared/submission-guard.mjs'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -395,6 +396,9 @@ async function authUser(supabaseUrl: string, anonKey: string, authorization: str
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
   if (request.method !== 'POST') return json({ error: 'POST 요청만 사용할 수 있습니다.' }, 405)
+  if (reportedAddress(request.headers.get('cf-connecting-ip')) || incidentAutomation(request.headers)) {
+    return json({ error: '요청을 처리할 수 없습니다.' }, 403)
+  }
 
   const authorization = request.headers.get('authorization') || ''
   const anonKey = Deno.env.get('SUPABASE_ANON_KEY') || ''
@@ -404,7 +408,8 @@ Deno.serve(async (request) => {
 
   let submissionId = ''
   try {
-    const body = await request.json()
+    let body
+    try { body = await request.json() } catch { return json({ error: '잘못된 요청입니다.' }, 400) }
     if (body?.action === 'backup-response') {
       const writer = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } })
       const ok = await backupResponse(writer, body.proof)
@@ -418,6 +423,9 @@ Deno.serve(async (request) => {
     if (!uuid.test(projectId) || (action === 'sync' && !uuid.test(submissionId))) throw new HttpError('잘못된 요청입니다.', 400)
 
     const user = await authUser(supabaseUrl, anonKey, authorization)
+    if (!user && (action !== 'sync' || !uuid.test(syncKey))) {
+      return json({ error: '요청 권한이 없습니다.' }, 403)
+    }
     const admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } })
     const { data: project, error: projectError } = await admin.from('form_maker_projects').select('id,owner_id,title,status,pages').eq('id', projectId).single()
     if (projectError || !project) throw new HttpError('폼을 찾을 수 없습니다.', 404)

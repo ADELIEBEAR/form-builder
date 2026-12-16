@@ -1,10 +1,10 @@
-const INCIDENT_BLOCKED_IPS = new Set(['194.36.25.113'])
+import { reportedAddress } from '../_shared/submission-guard.mjs'
 
 export function isBlockedSource(headers, configured = '') {
-  const blocked = new Set([...INCIDENT_BLOCKED_IPS, ...String(configured).split(/[\s,]+/).filter(Boolean)])
+  const blocked = new Set(String(configured).split(/[\s,]+/).filter(Boolean))
   const addresses = ['cf-connecting-ip', 'x-forwarded-for', 'x-real-ip']
     .map(key => String(headers.get(key) || '').split(',')[0].trim().replace(/^::ffff:/, ''))
-  return addresses.some(address => address && blocked.has(address))
+  return addresses.some(address => reportedAddress(address) || blocked.has(address))
 }
 
 export function unsafeSpreadsheetValue(value) {

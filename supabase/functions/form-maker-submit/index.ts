@@ -1,5 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.112.0'
 import { isBlockedSource, submissionIssue } from './security.mjs'
+import { containsProbe, incidentAutomation, trafficClass } from '../_shared/submission-guard.mjs'
 
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void }
 
@@ -21,7 +22,10 @@ class HttpError extends Error {
 }
 
 function json(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'content-type': 'application/json; charset=utf-8' } })
+  return new Response(JSON.stringify(body), { status, headers: {
+    ...corsHeaders, 'content-type': 'application/json; charset=utf-8',
+    ...(status === 429 ? { 'Retry-After': '120', 'Cache-Control': 'no-store' } : {}),
+  } })
 }
 
 function normalizeKey(value: unknown) {
@@ -115,7 +119,8 @@ async function syncToBackup(supabaseUrl: string, anonKey: string, projectId: str
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
   if (request.method !== 'POST') return json({ error: 'POST 요청만 사용할 수 있습니다.' }, 405)
-  if (isBlockedSource(request.headers, Deno.env.get('FORM_MAKER_BLOCKED_CLIENT_IPS') || '')) {
+  if (isBlockedSource(request.headers, Deno.env.get('FORM_MAKER_BLOCKED_CLIENT_IPS') || '') ||
+      incidentAutomation(request.headers)) {
     return json({ error: '요청을 처리할 수 없습니다.' }, 403)
   }
 
@@ -128,6 +133,7 @@ Deno.serve(async (request) => {
     try { body = JSON.parse(rawBody) } catch { throw new HttpError('올바른 JSON 요청이 아닙니다.', 400) }
 
     if (String(body?.website || '').trim()) return json({ ok: true })
+    if (containsProbe(body)) return json({ error: '요청을 처리할 수 없습니다.' }, 403)
     const requestUrl = new URL(request.url)
     const form = String(body?.form || body?.slug || requestUrl.searchParams.get('form') || '').trim().slice(0, 120)
     if (!form) throw new HttpError('form 주소값을 입력해 주세요.', 400)
@@ -136,7 +142,10 @@ Deno.serve(async (request) => {
     const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || Deno.env.get('SERVICE_ROLE_KEY') || ''
     const anonKey = Deno.env.get('SUPABASE_ANON_KEY') || ''
     if (!supabaseUrl || !serviceKey || !anonKey) throw new HttpError('서버 설정이 완료되지 않았습니다.', 500)
-    const admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } })
+    const admin = createClient(supabaseUrl, serviceKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { headers: { 'x-fb-traffic': trafficClass(request.headers) } },
+    })
 
     let query = admin.from('form_maker_projects').select('id,title,slug,status,pages').eq('status', 'published')
     query = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(form) ? query.eq('id', form) : query.eq('slug', form)
@@ -167,6 +176,7 @@ Deno.serve(async (request) => {
       .insert({ id: submissionId, project_id: project.id, answers: mapped.answers, metadata, sync_key: syncKey, sheet_sync_status: 'pending' })
       .select('id,quality_status,quality_reasons')
       .single()
+    if (insertError?.code === 'PT429') return json({ error: '잠시 후 다시 신청해 주세요.' }, 429)
     if (insertError) throw insertError
 
     EdgeRuntime.waitUntil(syncToBackup(supabaseUrl, anonKey, project.id, submission.id, syncKey))
