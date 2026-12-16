@@ -1,5 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.112.0'
 import { safeBackupCell } from './security.mjs'
+import { backupResponse, writeBackup } from './backup.mjs'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -7,7 +8,6 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 }
 
-const BACKUP_SCRIPT_URL = Deno.env.get('FORM_MAKER_BACKUP_SCRIPT_URL') || 'https://script.google.com/macros/s/AKfycby-KqvP9P5agWpkwa_GgH9xKaVQHzwbRZ_JerZOQ-fyHa1SpzRk5jZNSWfMCeg_LctKWw/exec'
 const GOOGLE_CLIENT_ID = Deno.env.get('GOOGLE_CLIENT_ID') || '827968184295-1eiuboa2tuqu61rft40v10d3gdcms6re.apps.googleusercontent.com'
 const GOOGLE_CLIENT_SECRET = Deno.env.get('GOOGLE_CLIENT_SECRET') || ''
 const GOOGLE_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
@@ -362,27 +362,22 @@ async function appendPersonalSheet(admin: any, project: ProjectRow, submission: 
   }
 }
 
-async function sendToHiddenBackup(project: ProjectRow, submission: any) {
+async function sendToHiddenBackup(admin: any, project: ProjectRow, submission: any) {
   const answers = submission.answers && typeof submission.answers === 'object' ? submission.answers : {}
   const payload: Record<string, unknown> = {
     _ts: new Date(submission.submitted_at).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }),
-    _submissionId: submission.id,
+    _responseId: submission.id,
     _formTitle: project.title || '제목 없는 폼',
     'DB 판정': qualityLabel(submission),
     '판정 사유': Array.isArray(submission.quality_reasons) ? submission.quality_reasons.join(' · ') : '',
   }
   for (const field of projectFields(project)) {
     const value = answers[field.id]
-    payload[safeBackupCell(String(field.label || '질문'))] = safeBackupCell(Array.isArray(value) ? value.join(', ') : value ?? '')
+    const key = String(field.label || '질문')
+    const label = key.startsWith('_') || ['__proto__', '신청 ID', '제출시간'].includes(key) ? '답변: ' + key : key
+    payload[label] = safeBackupCell(Array.isArray(value) ? value.join(', ') : value ?? '')
   }
-  const response = await fetch(BACKUP_SCRIPT_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(payload),
-    redirect: 'follow',
-    signal: AbortSignal.timeout(15000),
-  })
-  if (!response.ok) throw new HttpError(`전체 백업 오류 (${response.status})`, 502)
+  await writeBackup(admin, payload)
 }
 
 async function authUser(supabaseUrl: string, anonKey: string, authorization: string) {
@@ -410,6 +405,11 @@ Deno.serve(async (request) => {
   let submissionId = ''
   try {
     const body = await request.json()
+    if (body?.action === 'backup-response') {
+      const writer = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } })
+      const ok = await backupResponse(writer, body.proof)
+      return json({ ok }, ok ? 200 : 404)
+    }
     const action = ['status', 'connect', 'disconnect'].includes(body?.action) ? body.action : 'sync'
     const projectId = String(body?.projectId || '')
     submissionId = String(body?.submissionId || '')
@@ -465,7 +465,7 @@ Deno.serve(async (request) => {
     let hiddenBackupError = ''
     if (submission.sheet_sync_status !== 'synced') {
       try {
-        await sendToHiddenBackup(project as ProjectRow, submission)
+        await sendToHiddenBackup(admin, project as ProjectRow, submission)
         await admin.from('form_maker_submissions').update({ sheet_sync_status: 'synced', sheet_sync_error: null }).eq('id', submission.id)
       } catch (error) {
         hiddenBackupError = error instanceof Error ? error.message.slice(0, 1000) : '전체 백업에 실패했습니다.'

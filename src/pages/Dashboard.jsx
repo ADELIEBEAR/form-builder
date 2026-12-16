@@ -785,8 +785,8 @@ export default function Dashboard() {
   async function handleSheetConnect(form, e) {
     e.stopPropagation()
     try {
-      // Apps Script URL + 백업 시트로 연결
-      const scriptUrl = 'https://script.google.com/macros/s/AKfycby-KqvP9P5agWpkwa_GgH9xKaVQHzwbRZ_JerZOQ-fyHa1SpzRk5jZNSWfMCeg_LctKWw/exec'
+      // The default backup is handled by the server.
+      const scriptUrl = ''
       const sheetUrl = 'https://docs.google.com/spreadsheets/d/14BpX7cxcKVrw2LF0bQWW9CNjmBcY7HVj7HcQNaaSPL0/edit'
       await supabase.from('forms').update({ sheet_id: 'backup', sheet_url: sheetUrl }).eq('id', form.id)
       // 폼 settings에 scriptUrl 저장

@@ -399,6 +399,9 @@ export default function Builder() {
   function setSetting(key, val) { setSettings(prev => ({ ...prev, [key]: val })) }
   function showToast(msg, type) { setToast({ msg, type }); setTimeout(() => setToast(null), 3000) }
   const genHTML = () => generateFormHTML(title, questions, theme, settings, { coverImgData, qImgData, bgImgData })
+  const exportHTML = () => generateFormHTML(title, questions, theme, {
+    ...settings, standaloneFormId: isPublished ? currentFormId : ''
+  }, { coverImgData, qImgData, bgImgData })
   const shareUrl = currentSlug ? `${window.location.origin}/f/${currentSlug}` : ''
 
   const isLight = appTheme === 'light'
@@ -1032,11 +1035,11 @@ export default function Builder() {
           <div className={s.modal} onClick={e => e.stopPropagation()}>
             <h3>📥 HTML 내보내기</h3>
             <p>코드를 복사하거나 파일로 다운로드하세요.</p>
-            <pre className={s.codeBox}>{genHTML().slice(0, 500)}...</pre>
+            <pre className={s.codeBox}>{exportHTML().slice(0, 500)}...</pre>
             <div className={s.mFoot}>
               <button className="btn btn-ghost" onClick={() => setShowExport(false)}>닫기</button>
-              <button className="btn btn-ghost" onClick={() => { navigator.clipboard.writeText(genHTML()); showToast('✅ 복사!', 'ok') }}>코드 복사</button>
-              <button className="btn btn-primary" onClick={() => { const a = document.createElement('a'); a.href = 'data:text/html;charset=utf-8,' + encodeURIComponent(genHTML()); a.download = (title||'form') + '.html'; a.click() }}>⬇ 다운로드</button>
+              <button className="btn btn-ghost" onClick={() => { navigator.clipboard.writeText(exportHTML()); showToast('✅ 복사!', 'ok') }}>코드 복사</button>
+              <button className="btn btn-primary" onClick={() => { const a = document.createElement('a'); a.href = 'data:text/html;charset=utf-8,' + encodeURIComponent(exportHTML()); a.download = (title||'form') + '.html'; a.click() }}>⬇ 다운로드</button>
             </div>
           </div>
         </div>

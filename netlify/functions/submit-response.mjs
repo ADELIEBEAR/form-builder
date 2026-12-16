@@ -1,4 +1,6 @@
 import { isIP } from 'node:net'
+import { randomBytes } from 'node:crypto'
+import { responseIdFor } from '../../supabase/functions/form-maker-sheet-sync/response-proof.mjs'
 import { responseIssue } from '../../src/lib/responseIntegrity.js'
 import { inspectSpreadsheetCell } from '../../src/lib/spreadsheetSafety.js'
 import { validateFormAnswers } from '../lib/submission-validation.mjs'
@@ -29,7 +31,7 @@ export default async function submitResponse(request, context) {
     'content-type': request.headers.get('content-type'),
     'x-nf-client-connection-ip': context.ip,
   }
-  const result = await handler({ httpMethod: request.method, headers, body: await request.text() })
+  const result = await handler({ httpMethod: request.method, headers, body: await request.text() }, context)
   return new Response(result.body, { status: result.statusCode, headers: { ...result.headers, ...CORS } })
 }
 
@@ -44,7 +46,23 @@ export function getClientIp(headers = {}) {
   return isIP(value) ? value : null
 }
 
-export async function handler(event) {
+async function notifyBackup(url, anonKey, proof) {
+  // An ambiguous timeout is safe to retry: the sheet deduplicates by response ID.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(new URL('/functions/v1/form-maker-sheet-sync', url), {
+        method: 'POST', headers: { apikey: anonKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'backup-response', proof }),
+        redirect: 'error', signal: AbortSignal.timeout(18000),
+      })
+      if (res.ok && (await res.json()).ok === true) return
+      if (res.status === 404) return // The duplicate guard skipped this row.
+    } catch { /* Keep the original successful database submission. */ }
+  }
+  console.error('Backup did not acknowledge the submission')
+}
+
+export async function handler(event, context) {
   if (event.httpMethod !== 'POST') return json(405, { error: 'POST만 지원합니다.' })
   if (Buffer.byteLength(event.body || '', 'utf8') > 65536) return json(413, { error: '응답이 너무 큽니다.' })
   if (!String(event.headers?.['content-type'] || '').toLowerCase().startsWith('application/json')) return json(415, { error: 'JSON만 지원합니다.' })
@@ -82,6 +100,7 @@ export async function handler(event) {
   const invalid = validateFormAnswers(answers, forms[0])
   if (invalid) return json(400, { error: invalid })
 
+  const proof = randomBytes(32).toString('hex')
   const response = await fetch(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/responses`, {
     method: 'POST',
     headers: {
@@ -92,6 +111,7 @@ export async function handler(event) {
       Prefer: 'return=minimal',
     },
     body: JSON.stringify({
+      id: await responseIdFor(proof),
       form_id: formId,
       answers,
       ip_address: getClientIp(event.headers),
@@ -103,6 +123,7 @@ export async function handler(event) {
     return json(502, { error: '응답을 저장하지 못했습니다.' })
   }
 
+  if (context?.waitUntil) context.waitUntil(notifyBackup(supabaseUrl, supabaseAnonKey, proof))
   return json(201, { ok: true })
 }
 

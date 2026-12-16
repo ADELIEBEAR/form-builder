@@ -197,7 +197,7 @@ const PublicForm = () => {
     waitForSubmit: true,
     doneTitle: (form.settings?.doneTitle || '신청이 완료되었습니다!'),
     doneDesc: (form.settings?.doneDesc || '신청해주셔서 감사합니다. 확인 후 안내드리겠습니다.'),
-    scriptUrl: (form.settings?.scriptUrl) || 'https://script.google.com/macros/s/AKfycby-KqvP9P5agWpkwa_GgH9xKaVQHzwbRZ_JerZOQ-fyHa1SpzRk5jZNSWfMCeg_LctKWw/exec'
+    scriptUrl: form.settings?.scriptUrl || ''
   };
 
   let html = generateFormHTML(

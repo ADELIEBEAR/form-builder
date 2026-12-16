@@ -30,8 +30,9 @@ export function generateFormHTML(title, questions, theme, settings={}, assets={}
     doneTitle='제출 완료!', doneDesc='응답해주셔서 감사합니다 🎉',
     doneCta='', doneUrl='', donePdfUrl='',
     look={},
-    scriptUrl='https://script.google.com/macros/s/AKfycby-KqvP9P5agWpkwa_GgH9xKaVQHzwbRZ_JerZOQ-fyHa1SpzRk5jZNSWfMCeg_LctKWw/exec',
+    scriptUrl='', standaloneFormId='',
   } = settings
+  const customScript = /\/(?:AKfycby-KqvP9P5agWpk|AKfycbwuAXvf42y4dN-r)/.test(scriptUrl) ? '' : scriptUrl
   const conceptTheme = resolveThemeId(savedTheme)
   const singlePage = layout === 'single'
   const useKb = keyboardEnabled && !singlePage
@@ -431,7 +432,8 @@ ${useKb?'<div id="kh"><kbd>Enter</kbd> 또는 <kbd>→</kbd> 로 다음으로</d
   </div></div>
 </div>
 <script>
-const SU='${esc2(scriptUrl)}';
+const SU='${esc2(customScript)}';
+const STANDALONE_ID=${scriptJSON(!waitForSubmit && !customScript ? standaloneFormId : '')};
 const SINGLE_PAGE=${singlePage};
 const WAIT_FOR_SUBMIT=${!!waitForSubmit};
 const TOTAL=${TOTAL};
@@ -592,6 +594,16 @@ function finishForm(){
   submitted=true;
   ans._ts=new Date().toLocaleString('ko-KR');
   ans._formTitle=${JSON.stringify(title || '').replace(/</g, '\\u003c')};
+  if(STANDALONE_ID){
+    setSubmissionBusy(true);
+    fetch('https://formbulerd.netlify.app/api/submit-response',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({formId:STANDALONE_ID,answers:ans})
+    }).then(async res=>{
+      if(!res.ok)throw new Error((await res.json().catch(()=>null))?.error||'저장하지 못했습니다.');
+      completeForm();
+    }).catch(err=>{submitted=false;setSubmissionBusy(false);tst(err.message||'다시 시도해주세요.','fail');});
+    return;
+  }
   try{window.parent.postMessage({type:'FORM_SUBMIT',answers:ans,pdfUrl:'${esc2(submitPdfUrl)}'},'*');}catch(e){}
   if(WAIT_FOR_SUBMIT){setSubmissionBusy(true);return;}
   completeForm();
