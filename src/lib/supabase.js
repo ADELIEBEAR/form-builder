@@ -181,26 +181,16 @@ export async function unpublishForm(formId) {
   if (error) throw error
 }
 
-let publicFormClient
-
-// Keep the public form read separate from the signed-in editor session.
+// Public reads never send the editor's session, even when the owner opens a link.
 export async function getFormBySlug(slug) {
-  publicFormClient ??= createClient(supabaseUrl, supabaseAnonKey, {
-    auth: {
-      autoRefreshToken: false,
-      persistSession: false,
-      detectSessionInUrl: false,
-      storageKey: 'form-builder-public-reader',
-    },
+  const params = new URLSearchParams({ kind: 'builder', slug })
+  const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    (supabaseUrl === 'https://ncvjuwkfjcqktcwyphew.supabase.co' ? 'sb_publishable_bW7m17SD5qnFvgW1dbisUQ_iWONmlaB' : supabaseAnonKey)
+  const response = await fetch(`${supabaseUrl}/functions/v1/public-form?${params}`, {
+    headers: { apikey: key },
   })
-  const { data, error } = await publicFormClient
-    .from('forms')
-    .select('id, title, questions, settings, theme_c1, theme_c2, cover_url, background_url')
-    .eq('slug', slug)
-    .eq('is_published', true)
-    .single()
-  if (error) throw error
-  return data
+  if (!response.ok) throw new Error('공개된 폼을 읽을 수 없습니다.')
+  return response.json()
 }
 
 export async function optimizeExistingFormImages(userId, onProgress) {

@@ -89,6 +89,12 @@ async function run(name, task, viewport = { width: 1440, height: 1000 }) {
         if (delayResponses) await new Promise(resolve => setTimeout(resolve, delayResponses))
         return route.fulfill({ json: rows })
       }
+      if (url.pathname === '/functions/v1/public-form') {
+        assert.equal(req.headers().authorization, undefined)
+        assert.equal(url.searchParams.get('kind'), 'builder')
+        const row = [form, ...extraForms].find(f => f.is_published && f.slug === url.searchParams.get('slug'))
+        return row ? route.fulfill({ json: row }) : route.fulfill({ status: 404, json: {} })
+      }
       if (url.pathname === '/rest/v1/forms') {
         if (req.method() === 'GET') {
           const data = structuredClone(filterRows([form, ...extraForms], url.searchParams))
