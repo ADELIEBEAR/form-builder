@@ -12,9 +12,16 @@ export const config = {
 
 // Our own request pages on other addresses post here too, so any origin may send (no cookies are involved).
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' }
+const INCIDENT_BLOCKED_IPS = '194.36.25.113'
+const INTERNAL_SIGNUP_FORMS = new Set(['db-3tc93', 'db-2r6zb', 'db-5r2xj'])
+const INTERNAL_SIGNUP_FORM_IDS = new Set([
+  '0c3aa6c6-b0d8-4625-aed4-dd9131913ec9',
+  'ddca8aa5-5e64-448c-8279-795d0e450280',
+  'bf11eb1f-41dd-40e8-bd76-c7e4eff0eff5',
+])
 
 export default async function submitResponse(request, context) {
-  if (isBlockedClient(context.ip, env('FORM_BUILDER_BLOCKED_CLIENT_IPS'))) {
+  if (isBlockedClient(context.ip, `${env('FORM_BUILDER_BLOCKED_CLIENT_IPS') || ''},${INCIDENT_BLOCKED_IPS}`)) {
     return new Response('Forbidden', { status: 403, headers: { ...CORS, 'Cache-Control': 'no-store' } })
   }
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
@@ -52,6 +59,7 @@ export async function handler(event) {
   if (!UUID_PATTERN.test(formId) || !answers || Array.isArray(answers) || typeof answers !== 'object') {
     return json(400, { error: '폼 응답 형식이 올바르지 않습니다.' })
   }
+  if (INTERNAL_SIGNUP_FORM_IDS.has(formId.toLowerCase())) return json(403, { error: '이 폼은 공개 신청을 받지 않습니다.' })
   if (responseIssue(answers)) return json(400, { error: '정상 신청 내용만 제출할 수 있습니다.' })
   if (Object.values(answers).some(value => typeof value === 'string' && inspectSpreadsheetCell(value).unsafe)) {
     return json(400, { error: '답변에 수식 형식의 문자를 입력할 수 없습니다.' })
@@ -64,12 +72,13 @@ export async function handler(event) {
     return json(500, { error: '응답 저장 환경이 설정되지 않았습니다.' })
   }
 
-  const formResponse = await fetch(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/forms?id=eq.${formId}&is_published=eq.true&select=id,questions`, {
+  const formResponse = await fetch(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/forms?id=eq.${formId}&is_published=eq.true&select=id,slug,questions`, {
     headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${supabaseAnonKey}` },
   })
   if (!formResponse.ok) return json(503, { error: '폼을 확인하지 못했습니다.' })
   const forms = await formResponse.json()
   if (!forms[0]) return json(404, { error: '공개된 폼이 아닙니다.' })
+  if (INTERNAL_SIGNUP_FORMS.has(forms[0].slug)) return json(403, { error: '이 폼은 공개 신청을 받지 않습니다.' })
   const invalid = validateFormAnswers(answers, forms[0])
   if (invalid) return json(400, { error: invalid })
 
